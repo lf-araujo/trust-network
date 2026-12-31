@@ -35,7 +35,7 @@ repository holds this description of the protocol and the automated builds.
 |------------------+----------------------------------------------------------|
 | rules 1          | the first rules                                          |
 | rules 2          | in force: adds the final log (=log/root=, =log/size=)    |
-| rules 3          | planned: witnesses by invitation only (see [[*Witnesses]]) |
+| rules 3          | built, not yet voted on: witnesses by invitation only (see [[*Rules 3: witnesses by invitation only]]) |
 
 The protocol is described here as the code implements it; where this text and
 the code differ, the code is what the network runs, and this text is to be
@@ -179,12 +179,50 @@ The set has no upper size; the quorum follows its size.
   keys the genesis names for this may make a change themselves.
 - *Rules 2 (in force)*: the draw picks among keys that offered themselves
   (=dag-witness-offer=).
-- *Rules 3 (planned)*: nobody offers. A key becomes a witness only by
-  invitation: drawn among all keys that may be drawn, or invited by a quorum
-  of the founders. The invitation is final before the invitee is asked; their
-  program asks them, and they accept (their node becomes a full one and records
-  the acceptance with its I2P address) or decline. An invitation not answered
-  in 7 days lapses; the next draw picks someone else. Offers are refused.
+- *Rules 3*: nobody offers; a key witnesses only by invitation (below).
+
+*** Rules 3: witnesses by invitation only
+
+Anyone could offer themselves under rules 2, which can be abused. Under rules 3
+a key is asked, and never asks:
+
+1. *Invited by the draw.* Once a week, at the start of a week of the ledger's
+   time, each witness writes =dag-invite-draw= ={week}=. The first one of the
+   week that becomes final (written by a current witness, in that week) makes
+   the week's invitations: the same for everyone who holds the same final
+   records. Who can be invited is who could be drawn (a declared key with
+   trust, one per ORCID iD, not revoked, not a founder or a fallback key,
+   not a witness), and is not already invited or in the pool, and was not invited in
+   the last 12 weeks (so no one is asked again and again). The chance is in
+   proportion to the trust, as in the draw; the seed is
+   =BLAKE2b-256("trust-network invitations
+" + week + "
+" + root)=, with the
+   state root as the week began. As many are invited as bring the pool and the
+   open invitations up to three for each seat of a set one larger than now.
+2. *Invited by the founders.* A founder writes =dag-invite= ={key}=; once a
+   quorum of the founders (two thirds, rounded up) invited the same key within
+   30 days, the key is invited.
+3. *Asked.* An invitation is final before anyone is asked: it is a leaf of the
+   state, =invited/<key>= ={by, at, until, answer}=, so a light node checks its
+   own with a proof. The invitee's program asks them in its window.
+4. *Answered.* They have 7 days (=until=). =dag-invite-answer=
+   ={key, yes, i2p, rules}=, from the invitee's own feed: yes, with the I2P
+   address their node, now a full one, is reached at, and the rules its program
+   knows; or no. Unanswered, the invitation lapses.
+5. *The pool.* Who accepted an invitation of the draw is in the pool,
+   =willing/<key>= ={i2p, at, rules, by}=, while their node renews the answer
+   (yes again, every 3 days; it counts for 7). The weekly draw of witnesses
+   draws from the pool exactly as it drew from offers. A later no leaves the
+   pool; coming back takes a new invitation.
+6. *Founders' invitees.* Once one invited by the founders accepts, the
+   witnesses' nodes vote to add them (=dag-witness-change=, reason
+   ="invited by the founders <at>"=, the invitation's time), once per invitation.
+
+Under rules 3, offers count for nothing and nodes do not write them. The pool
+starts empty, so the first draws wait until enough have accepted. Before rules 3
+are in force these records are unknown records, refused as before, so the state
+is the same for old and new programs.
 
 ** Rules versions, and another network
 
@@ -203,7 +241,8 @@ The set has no upper size; the quorum follows its size.
   key (=key/<id>= its ORCID iD, =i2p/<id>= its address), paper, preprint,
   acceptance, package (=recipe/=, =build/=, =current/<name>=, =owner/=), feed
   (=feed/<id>=: how much of it is final), the final log (=log/root=,
-  =log/size=), and more.
+  =log/size=), invitations and the pool (=invited/<id>=, =willing/<id>=; rules
+  3), and more.
 - Leaf hash: =BLAKE2b-256("ledger-leaf\n" + key + "\n" + value)=; inner nodes
   =BLAKE2b-256("ledger-node\n" + left + right)=; an empty state =BLAKE2b-256("ledger-empty")=.
   The root is the state root witnesses sign.
@@ -323,7 +362,9 @@ once others have checked it.
   a package name).
 - *Witnesses and rules*: =dag-checkpoint=, =dag-attest=, =dag-witness-change=,
   =dag-witness-draw=, =dag-witness-set=, =dag-witness-offer= (rules 2),
-  =dag-rules=, =dag-successor=.
+  =dag-invite-draw=, =dag-invite=, =dag-invite-answer= and =dag-invited= (made
+  only by the draw and the founders' votes; rules 3), =dag-rules=,
+  =dag-successor=.
 
 
 ** What a node answers locally
@@ -331,7 +372,9 @@ once others have checked it.
 =trust-node= answers HTTP on 127.0.0.1 only, for the programs on its machine:
 =/records= (GET what it holds, POST a record), =/state=, =/feed=,
 =/unconfirmed=, =/leaves=, =/proof=, =/witnesses=, =/rules=, =/mailbox/<key>=,
-=/blobs/<hash>=, =/notices=, =/i2p=, =/quit=, and others.
+=/blobs/<hash>=, =/notices=, =/invitation= (GET this key's invitation to
+witness, proved for a light node; POST ={"yes": true|false}= to answer it),
+=/i2p=, =/quit=, and others.
 
 * Privacy: what is hidden, and what is not
 
@@ -369,4 +412,5 @@ keep the project's earlier name:
 | ="ledger recipe\n..."=                   | package recipes                |
 | ="ledger:<key>"=                         | the ORCID keyword              |
 | ="trust-network notice\n"=               | notices (new with this name)   |
+| ="trust-network invitations\n"=          | invitations' seed (rules 3)    |
 
