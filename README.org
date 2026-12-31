@@ -1,0 +1,372 @@
+#+TITLE: trust-network
+#+SUBTITLE: Signed records that witnesses make final, carried over I2P: the protocol, and its library
+#+OPTIONS: toc:2 num:t
+
+* What it is
+
+trust-network is a network without servers for records that people sign and
+others check: scientific papers and their reviews (Cartouche), and software
+packages and their builds (Phase 0). Both are the same task: someone signs a
+record that names a content-addressed file, and the record counts once others
+have checked it -- reviewers for a paper, independent rebuilders for a package.
+
+- Every key writes its own *feed*: a chain of signed entries. Anyone can copy
+  anyone's feed, since every entry is signed and chained.
+- A small, changing set of *witnesses* signs *checkpoints*: the newest entry
+  they hold of every feed. An entry is *final* once a quorum of the witnesses
+  has covered it. Every node puts the final entries in the same order and
+  computes the same *state* from them, so a state root signed by a quorum
+  speaks for all of it.
+- *Light nodes* keep only their own feed and the witnesses' newest
+  checkpoints; they ask full nodes for any part of the state, with a proof
+  they check against a root the witnesses signed.
+- All traffic goes over *I2P*: no peer learns another's IP address, and no
+  machine needs an open port.
+
+There is one network for both systems: Cartouche and Phase 0 share its
+genesis, its witnesses and its rules.
+
+The library and its node program (=trust-node=) are not public yet. This
+repository holds this description of the protocol and the automated builds.
+
+* Status
+
+| Protocol version | State                                                    |
+|------------------+----------------------------------------------------------|
+| rules 1          | the first rules                                          |
+| rules 2          | in force: adds the final log (=log/root=, =log/size=)    |
+| rules 3          | planned: witnesses by invitation only (see [[*Witnesses]]) |
+
+The protocol is described here as the code implements it; where this text and
+the code differ, the code is what the network runs, and this text is to be
+corrected.
+
+Some names on the wire still say =ledger= (the project's earlier name): they
+are part of what is signed and hashed, and stay as they are (see
+[[*Protocol constants]]).
+
+* The protocol
+
+** Keys and identities
+
+- A key is an Ed25519 key pair (libsodium). Its id is ="ed25519:" + hex(public key)=.
+  Signatures are detached and hex-encoded. Hashes are BLAKE2b-256, hex.
+- A key file (=identity.json=) holds ={orcid, public, secret, ringSecret}=.
+  =ringSecret= is a ristretto255 scalar, for ring signatures (anonymous reviews).
+- A *declaration* binds a key to an ORCID iD. It signs
+  ="ledger declaration\norcid O\nkey K\nissued D"=, with lines for its ring key,
+  and where its node is reached (=i2p=, earlier =tox=), when it has them.
+- The person shows the binding on their ORCID record: a keyword
+  ="ledger:<key id>"=. Witnesses check it (ORCID's public API) before a
+  declaration from that key counts: they write an =attest= record of what they
+  found. One person may have several keys; trust and draws count one per ORCID iD.
+- A key that writes for the first time declares itself first. A node rewrites
+  its own declaration to carry its current I2P address.
+- A *revocation* (="ledger revocation\nkey K\nissued D\nreason R"=) ends a key;
+  a revocation certificate made in advance lets a person end a lost key.
+- Keys that belong to no person (a machine's own node) carry the ORCID iD
+  =0000-0000-0000-0001= and are never declared.
+
+** The network
+
+A network is named by =network.json=:
+={"genesis": {...}, "quorum": Q, "witnesses": [{"key", "i2p"}, ...]}=.
+
+- The *genesis* record lists the founders (members from the start) and the
+  keys that may replace witnesses when the network has stalled.
+- The network id is
+  =BLAKE2b-256("ledger network\n" + genesis + "\n" + Q + " of " + witness keys joined by " ")=.
+  Every entry signs it, so an entry made for one network is nothing in another.
+- The witnesses at the start are those of =network.json=; later sets follow
+  from final records (votes, draws), which every node replays alike.
+
+** Feeds and entries
+
+Each key writes one feed. An entry is
+={author, seq, prev, at, cites, body, sig}=:
+
+| field   | meaning                                                          |
+|---------+------------------------------------------------------------------|
+| =author= | the key id                                                      |
+| =seq=    | 1, 2, ...                                                       |
+| =prev=   | hash of entry =seq - 1= (empty for the first)                   |
+| =at=     | the author's clock, Unix seconds                                |
+| =cites=  | hashes of entries and loose records this one depends on         |
+| =body=   | the record (JSON, its kind in ="t"=)                            |
+| =sig=    | the author's signature over the entry text                      |
+
+The entry text is
+="ledger-feed\nnetwork N\nauthor A\nseq S\nprev P\nat T\ncites C1 C2 ...\nbody B"=
+(=B= the body's compact JSON). The entry's hash is
+=BLAKE2b-256(entry text + "\nsig " + sig)=.
+
+- *Forks.* Two signed entries of one feed with the same =seq= are a fork: the
+  pair is a proof anyone checks, and the feed is frozen from there. What a
+  quorum named before stays final: checkpoints name entries by hash, so one
+  side is meant.
+- *Loose records* belong to no feed: anonymous records (ring-signed reviews).
+  A loose record's address is =BLAKE2b-256("ledger-loose\n" + record)=. Peers pass
+  them on after a random delay (0.5--6 s), never back to the sender.
+
+** Trust
+
+Who may review, and who may be drawn as a witness, follows from *trust*,
+computed with IDEBT (Iterative Declaration-Endorsement Bounded Trust), the
+algorithm of the nanopublication registries (Kuhn et al., below). Nothing in it
+depends on nanopublications: it needs a setting that names the seed agents (here
+the network's founders), declarations that bind a person (ORCID iD) to a key,
+and endorsements that add a trust edge from one key to another.
+
+- A fixed budget of trust (1.0) starts at the founders and flows along
+  endorsements, depth by depth. Each key that passes trust on keeps a share
+  (10 %) and divides the rest among the keys it endorsed.
+- Paths stop at depth 10 and below a ratio of 10^-10 (IDEBT10, as the registries
+  run it). The result is the same on every node that holds the same final
+  records: deterministic, bounded, and checkable by anyone.
+- Because the budget is fixed, not per key, a crowd of keys endorsing each other
+  gains nothing: what they share is only what reached them from the founders.
+  The draw of witnesses counts one key per ORCID iD, with a chance in proportion
+  to its trust.
+- Endorsements can be withdrawn; revoked keys and withdrawn endorsements are
+  left out before each run.
+
+Kuhn, T., Balseiro, V., Caselli, A., Plutschow, Z., Sowiński, P., & Danilenka, A.
+(2026). A robust decentralized infrastructure for trust-aware open knowledge
+sharing. In /The Semantic Web – ISWC 2026/ (Lecture Notes in Computer Science,
+pp. 152–170). Springer. https://doi.org/10.1007/978-3-032-42015-2_8
+-- the reference implementation is the Nanopub Registry,
+https://github.com/knowledgepixels/nanopub-registry
+
+** Witnesses, checkpoints and finality
+
+- A witness writes *checkpoints* in its own feed (every few seconds while there
+  is news): the newest entry it holds of every feed, the loose records it
+  holds, and the state root that follows.
+- An entry or loose record is final once a *quorum* of the current witnesses
+  have covered it. The quorum is the one =network.json= gives for the set it
+  starts with, and two thirds, rounded up, for any other size.
+- *Final order.* Final entries are ordered alike by every node: dependencies
+  (=cites=, =prev=) first, then by clock, then by hash.
+- *Beats.* A witness also signs a beat every so often,
+  ="ledger beat\nK\nT\nF\nR"=: the time, how many records it holds final, and
+  their state root. Beats are not entries; peers keep and pass on only the newest
+  of each witness. A node that sees no beat from a quorum for long knows news is
+  being kept from it.
+- Witnesses trim their own old checkpoints at staggered, very large
+  thresholds; optional *relays* (full nodes that never trim) keep everything
+  for others. Only witnesses' checkpoints are trimmed: people's feeds (papers,
+  reviews, packages, builds) are kept whole.
+
+** Witnesses: who they are, and how the set changes
+
+The set has no upper size; the quorum follows its size.
+
+- *Votes.* A current witness may vote for a change: one witness replaced,
+  added or removed (=dag-witness-change=, with the incoming one's I2P address).
+  A change a quorum voted for (within 30 days) takes effect from the next
+  checkpoint; each witness of the old set then signs what the new one is
+  (=dag-witness-set=, ="ledger witness set\n..."=), so light nodes can follow.
+- *The weekly draw*. Each week every witness computes the same draw
+  and votes for it (=dag-witness-draw=). Who can be drawn: a declared key with
+  trust (endorsements from someone trusted; trust flows from the founders, so
+  many keys vouching for each other gain nothing), one per ORCID iD, not a
+  founder or fallback key, not drawn out in the last two weeks, and whose program
+  knows the rules in force. The chance is in proportion to the trust; the seed is
+  the state at the week's end. Only so many change that those who stay are a
+  quorum by themselves. The set grows by one a week while there are more
+  candidates than its square.
+- *The fallback.* When no checkpoint has counted for 30 days, a quorum of the
+  keys the genesis names for this may make a change themselves.
+- *Rules 2 (in force)*: the draw picks among keys that offered themselves
+  (=dag-witness-offer=).
+- *Rules 3 (planned)*: nobody offers. A key becomes a witness only by
+  invitation: drawn among all keys that may be drawn, or invited by a quorum
+  of the founders. The invitation is final before the invitee is asked; their
+  program asks them, and they accept (their node becomes a full one and records
+  the acceptance with its I2P address) or decline. An invitation not answered
+  in 7 days lapses; the next draw picks someone else. Offers are refused.
+
+** Rules versions, and another network
+
+- A program knows rules up to =knownRules=. A change of the rules is a vote of
+  the witnesses (=dag-rules=) for a version from a date at least 14 days ahead,
+  so programs can be updated first. A program that meets rules it does not know
+  stops taking part, and says so.
+- A *successor* vote (=dag-successor=) hands over to another network from a
+  date on: nodes move there, and the old one ends.
+- What old programs must still read stays as it is: how entries are signed,
+  state roots, witness-change records, proofs.
+
+** The state, and proofs
+
+- The state is a sorted list of leaves =key → value=: one per declared
+  key (=key/<id>= its ORCID iD, =i2p/<id>= its address), paper, preprint,
+  acceptance, package (=recipe/=, =build/=, =current/<name>=, =owner/=), feed
+  (=feed/<id>=: how much of it is final), the final log (=log/root=,
+  =log/size=), and more.
+- Leaf hash: =BLAKE2b-256("ledger-leaf\n" + key + "\n" + value)=; inner nodes
+  =BLAKE2b-256("ledger-node\n" + left + right)=; an empty state =BLAKE2b-256("ledger-empty")=.
+  The root is the state root witnesses sign.
+- A proof of a leaf is its path to the root; anyone holding a root a quorum
+  signed can check it.
+- *The final log* (rules 2): every final record's hash and time, in final
+  order, in an append-only Merkle log (="ledger-log-leaf\n"=, ="ledger-log-node\n"=).
+  Its root and size are leaves of the state, so "this record is the n-th final
+  one, final at time t" is a proof a light node checks: what papers cite can be
+  shown long after the checkpoints that made it final were trimmed.
+
+** Transport: I2P
+
+- A node talks to the local I2P router through SAM v3 (plain text over TCP).
+  Its I2P identity is made by the router once and kept in =<dir>/i2p.key=;
+  its address is ="<52 characters>.b32.i2p"=.
+- A link is one I2P stream. Messages are JSON, framed as four bytes of length
+  (big-endian) then the message.
+- Nothing is taken on a link before both sides' *hello*: ={t: "hello", key, sig, light}=,
+  the ledger key and its signature over ="ledger-node hello\ni2p " + the sender's own I2P address=,
+  which I2P vouches for. So each side knows which key is behind the other's
+  address. Two links between the same pair: the one the smaller key opened stays.
+- Every 30 seconds a node sends its heads to every friend, so anything missed
+  is fetched again.
+
+| message  | content                         | meaning                                                    |
+|----------+---------------------------------+------------------------------------------------------------|
+| =hello=  | key, sig, light                 | who is on this link                                        |
+| =heads=  | heads, loose                    | what this peer holds; the other sends what it lacks        |
+| =entries= | entries                        | feed entries, in order                                     |
+| =loose=  | records                         | anonymous records, passed on after a random delay          |
+| =fork=   | a, b                            | a fork proof                                               |
+| =missing= | hashes                         | entries a witness named that this peer was not shown       |
+| =sides=  | entries                         | those, each with some before it                            |
+| =beat=   | beat                            | a witness's newest beat                                    |
+| =notice= | notice                          | a signed notice (below)                                    |
+| =direct= | to, payload                     | for one key only: mail, already sealed to it               |
+| =want=   | hash                            | a file by content hash; asked on, kept, passed back        |
+| =piece=  | hash, index, count, data        | part of a file (base64)                                    |
+| =light=  | entries                         | to a light node: witnesses' newest checkpoints and changes |
+| =ask=    | q, keys, prefix                 | from a light node: state leaves                            |
+| =answer= | q, final, root, proofs          | the leaves, each with its proof                            |
+| =check=  | q, record                       | from a light node: would this record be taken now?         |
+| =checked= | q, ok, result or error         | advice only: what becomes final is proven later            |
+| =prove=  | q, hash                         | a record's place in the final log                          |
+| =proved= | q, final, root, hash, proofs    | with the proofs up to a signed root                        |
+| =want-base=, =base= |                      | a full node starting from another's trimmed base           |
+
+** Light nodes
+
+A light node keeps its own feed and what =light= messages bring: the
+witnesses' newest checkpoints and every change of the set, each checked. Its
+hello says it is light; full nodes then send it nothing of other feeds. It asks
+full nodes for leaves (=ask=) and checks every proof against a root a quorum
+signed; a full node cannot make it believe anything else. Its own records it
+posts after a full node has tried them (=check=); whether they became final it
+learns from its =feed/<key>= leaf.
+
+** Mail
+
+Mail is for one key and sealed to it (libsodium sealed box) before it leaves the
+sender's program, so no node -- not even the sender's own -- can read it; it is
+also signed inside by its sender.
+
+- The sender's node keeps it in an outbox and sends it as a =direct= message
+  once linked to the recipient's node; the recipient's node keeps it in that
+  key's mailbox and answers with an acknowledgement, which ends the retries.
+- The recipient's node is found by its declaration's I2P address. A light node
+  holds no one else's declaration: it asks a full node for the leaf
+  =i2p/<recipient key>=, proved, so a full node cannot send its mail elsewhere.
+  (That full node learns which key the light node writes to.)
+- Large content (a manuscript) does not travel in the mail: it is stored as an
+  encrypted file (below), and the mail carries its address and key.
+
+** Files
+
+- A file is addressed by its BLAKE2b-256. Large files are stored in chunks (up
+  to 8 MB), each a file of its own, under a small manifest; encrypted files use a fresh key (XChaCha20-Poly1305) per file,
+  given only to whom the sender chooses.
+- A node fetches a file from its friends (=want=); a friend without it asks
+  its own friends, keeps a copy and passes it back. Packages are also shared as
+  BitTorrent inside I2P, from a tracker the full nodes keep.
+
+** Notices
+
+A notice is a short text a key signs under a name -- a program's newest
+release, for one: ={key, name, at, body, sig}=, signed over
+="trust-network notice\nname N\nat T\n" + body=. A node keeps, for each key it was
+told to listen to (=--notices-from=KEY=) and each name, the newest notice (the
+largest =at=, not more than 10 minutes ahead of its clock), and passes it to
+every peer it links to. The node does not read the body: whoever asks checks
+it. Cartouche announces its releases this way (the body is the release's
+manifest, signed again by the release key, with where each download is stored).
+
+** Records
+
+Every record is JSON with its kind in ="t"=. Records for papers and for
+packages are alike: a signed record names a content-addressed file, and counts
+once others have checked it.
+
+- *Identity and trust*: =dag-genesis=, =dag-declaration=, =dag-revocation=,
+  =dag-endorsement= (a key vouches for another as reviewer, or withdraws it).
+  Trust is computed from the founders through endorsements (IDEBT:
+  declaration, endorsement, bounded trust), so a crowd of keys vouching for
+  each other gains nothing.
+- *Papers*: =dag-preprint=, =dag-paper= (submitted for review), =dag-signoff=
+  (a co-author signs the version), =dag-consent=, =dag-review= (loose,
+  ring-signed among the paper's drawn reviewer candidates, linkable so no
+  candidate reviews twice), =dag-revision=, =dag-resubmission=,
+  =dag-withdraw=, =dag-history= (the review history, published after
+  acceptance), =dag-status= (a vote: concern, resolved, retraction) and
+  =dag-answer=, =dag-import= (a cited work from outside, imported on demand),
+  =dag-extend=, =dag-stand=.
+- *Packages*: =dag-recipe= (how a package is made), =dag-build= (one person's
+  report of building it: a release counts once enough independent builds
+  match; two on this network), =dag-name-vote= and =dag-name-given= (who owns
+  a package name).
+- *Witnesses and rules*: =dag-checkpoint=, =dag-attest=, =dag-witness-change=,
+  =dag-witness-draw=, =dag-witness-set=, =dag-witness-offer= (rules 2),
+  =dag-rules=, =dag-successor=.
+
+
+** What a node answers locally
+
+=trust-node= answers HTTP on 127.0.0.1 only, for the programs on its machine:
+=/records= (GET what it holds, POST a record), =/state=, =/feed=,
+=/unconfirmed=, =/leaves=, =/proof=, =/witnesses=, =/rules=, =/mailbox/<key>=,
+=/blobs/<hash>=, =/notices=, =/i2p=, =/quit=, and others.
+
+* Privacy: what is hidden, and what is not
+
+- *Hidden*: every IP address (I2P); the content of mail and of encrypted files
+  (sealed to their recipients); who wrote an anonymous review, from everyone
+  reading the network (a ring signature among the paper's reviewer candidates).
+- *Visible to the node one's own node links to*: which key is behind a link
+  (the hello); which key a light node writes mail to (its address lookup);
+  which files it fetches; and that an anonymous record a light node passes on
+  is its own (light nodes pass on no one else's). These were weighed and accepted:
+  a witness learning which candidate reviewed is like an editor knowing who
+  reviewed.
+- *Public by design*: declarations (key and ORCID iD), papers and their final
+  review histories, packages and their builds, and every final record.
+
+* Protocol constants
+
+These strings are signed or hashed; changing one makes another network. They
+keep the project's earlier name:
+
+| constant                                 | where                          |
+|------------------------------------------+--------------------------------|
+| ="ledger-feed\n..."=                     | entry text |
+| ="ledger network\n..."=                  | network id                     |
+| ="ledger-loose\n"=                       | loose record address           |
+| ="ledger beat\n"=                        | beats                          |
+| ="ledger witness set\n"=                 | witness set ids                |
+| ="ledger draw\n"=                        | the draw's seed                |
+| ="ledger-leaf\n"=, ="ledger-node\n"=, ="ledger-empty"= | state tree     |
+| ="ledger-log-leaf\n"=, ="ledger-log-node\n"=, ="ledger-log-empty"= | final log |
+| ="ledger-node hello\ni2p "=              | the hello                      |
+| ="ledger declaration\n..."=, ="ledger revocation\n..."= | identities      |
+| ="ledger endorsement\n..."=              | endorsements                   |
+| ="ledger mailbox delete "=               | mailbox                        |
+| ="ledger recipe\n..."=                   | package recipes                |
+| ="ledger:<key>"=                         | the ORCID keyword              |
+| ="trust-network notice\n"=               | notices (new with this name)   |
+

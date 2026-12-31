@@ -1,0 +1,29 @@
+# Claude Code: instructions, settings and memory never go in the repository
+CLAUDE.md
+**/CLAUDE.md
+CLAUDE.local.md
+.claude/
+**/.claude/
+MEMORY.md
+**/memory/
+*.memory.md
+
+# keys and identities: never committed
+identity.json
+*identity*.json
+*.key
+keys/
+**/keys/
+
+# builds
+build/
+nimcache/
+.nimcache/
+*.bin
+*.o
+csrc.tar.xz
+
+# test and run output
+*.out
+*.log
+results/
