@@ -34,8 +34,9 @@ repository holds this description of the protocol and the automated builds.
 | Protocol version | State                                                    |
 |------------------+----------------------------------------------------------|
 | rules 1          | the first rules                                          |
-| rules 2          | in force: adds the final log (=log/root=, =log/size=)    |
-| rules 3          | built, not yet voted on: witnesses by invitation only (see [[*Rules 3: witnesses by invitation only]]) |
+| rules 2          | adds the final log (=log/root=, =log/size=); the live network gets it with rules 3 |
+| rules 3          | voted in from 2027-01-18: witnesses by invitation only |
+| rules 4          | built: one founder witness, stewards, five-year terms; a new network may start on them |
 
 The protocol is described here as the code implements it; where this text and
 the code differ, the code is what the network runs, and this text is to be
@@ -179,61 +180,9 @@ The set has no upper size; the quorum follows its size.
   keys the genesis names for this may make a change themselves.
 - *Rules 2 (in force)*: the draw picks among keys that offered themselves
   (=dag-witness-offer=).
-- *Rules 3*: nobody offers; a key witnesses only by invitation (below).
-
-*** Rules 3: witnesses by invitation only
-
-Anyone could offer themselves under rules 2, which can be abused. Under rules 3
-a key is asked, and never asks:
-
-1. *Invited by the draw.* Once a week, at the start of a week of the ledger's
-   time, each witness writes =dag-invite-draw= ={week}=. The first one of the
-   week that becomes final (written by a current witness, in that week) makes
-   the week's invitations: the same for everyone who holds the same final
-   records. Who can be invited is who could be drawn (a declared key with
-   trust, one per ORCID iD, not revoked, not a founder or a fallback key,
-   not a witness), and is not already invited or in the pool, and was not invited in
-   the last 12 weeks (so no one is asked again and again). The chance is in
-   proportion to the trust, as in the draw; the seed is
-   =BLAKE2b-256("trust-network invitations
-" + week + "
-" + root)=, with the
-   state root as the week began. As many are invited as bring the pool and the
-   open invitations up to three for each seat of a set one larger than now.
-2. *Invited by the founders.* A founder writes =dag-invite= ={key}=; once a
-   quorum of the founders (two thirds, rounded up) invited the same key within
-   30 days, the key is invited.
-3. *Asked.* An invitation is final before anyone is asked: it is a leaf of the
-   state, =invited/<key>= ={by, at, until, answer}=, so a light node checks its
-   own with a proof. The invitee's program asks them in its window.
-4. *Answered.* They have 7 days (=until=). =dag-invite-answer=
-   ={key, yes, i2p, rules}=, from the invitee's own feed: yes, with the I2P
-   address their node, now a full one, is reached at, and the rules its program
-   knows; or no. Unanswered, the invitation lapses.
-5. *The pool.* Who accepted an invitation of the draw is in the pool,
-   =willing/<key>= ={i2p, at, rules, by}=, while their node renews the answer
-   (yes again, every 3 days; it counts for 7). The weekly draw of witnesses
-   draws from the pool exactly as it drew from offers. A later no leaves the
-   pool; coming back takes a new invitation.
-6. *Founders' invitees.* Once one invited by the founders accepts, the
-   witnesses' nodes vote to add them (=dag-witness-change=, reason
-   ="invited by the founders <at>"=, the invitation's time), once per invitation.
-
-Under rules 3, offers count for nothing and nodes do not write them. The pool
-starts empty, so the first draws wait until enough have accepted. Before rules 3
-are in force these records are unknown records, refused as before, so the state
-is the same for old and new programs.
-
-** Rules versions, and another network
-
-- A program knows rules up to =knownRules=. A change of the rules is a vote of
-  the witnesses (=dag-rules=) for a version from a date at least 14 days ahead,
-  so programs can be updated first. A program that meets rules it does not know
-  stops taking part, and says so.
-- A *successor* vote (=dag-successor=) hands over to another network from a
-  date on: nodes move there, and the old one ends.
-- What old programs must still read stays as it is: how entries are signed,
-  state roots, witness-change records, proofs.
+- *Rules 3*: nobody offers; a key witnesses only by invitation.
+- *Rules 4*: one witness to start, five-year terms, a draw every four weeks,
+  stewards in place of the fallback.
 
 ** The state, and proofs
 
@@ -278,7 +227,7 @@ is the same for old and new programs.
 | =missing= | hashes                         | entries a witness named that this peer was not shown       |
 | =sides=  | entries                         | those, each with some before it                            |
 | =beat=   | beat                            | a witness's newest beat                                    |
-| =notice= | notice                          | a signed notice (below)                                    |
+| =notice= | notice                          | a signed notice                                            |
 | =direct= | to, payload                     | for one key only: mail, already sealed to it               |
 | =want=   | hash                            | a file by content hash; asked on, kept, passed back        |
 | =piece=  | hash, index, count, data        | part of a file (base64)                                    |
@@ -326,17 +275,6 @@ also signed inside by its sender.
   its own friends, keeps a copy and passes it back. Packages are also shared as
   BitTorrent inside I2P, from a tracker the full nodes keep.
 
-** Notices
-
-A notice is a short text a key signs under a name -- a program's newest
-release, for one: ={key, name, at, body, sig}=, signed over
-="trust-network notice\nname N\nat T\n" + body=. A node keeps, for each key it was
-told to listen to (=--notices-from=KEY=) and each name, the newest notice (the
-largest =at=, not more than 10 minutes ahead of its clock), and passes it to
-every peer it links to. The node does not read the body: whoever asks checks
-it. Cartouche announces its releases this way (the body is the release's
-manifest, signed again by the release key, with where each download is stored).
-
 ** Records
 
 Every record is JSON with its kind in ="t"=. Records for papers and for
@@ -363,8 +301,8 @@ once others have checked it.
 - *Witnesses and rules*: =dag-checkpoint=, =dag-attest=, =dag-witness-change=,
   =dag-witness-draw=, =dag-witness-set=, =dag-witness-offer= (rules 2),
   =dag-invite-draw=, =dag-invite=, =dag-invite-answer= and =dag-invited= (made
-  only by the draw and the founders' votes; rules 3), =dag-rules=,
-  =dag-successor=.
+  only by the draw and the founders' votes; rules 3), =dag-stewards= (rules 4),
+  =dag-rules=, =dag-successor=.
 
 
 ** What a node answers locally
@@ -375,6 +313,7 @@ once others have checked it.
 =/blobs/<hash>=, =/notices=, =/invitation= (GET this key's invitation to
 witness, proved for a light node; POST ={"yes": true|false}= to answer it),
 =/invite= (a founder's vote to invite a key),
+=/stewards= (GET who they are; POST, a steward's key, who follows them),
 =/i2p=, =/quit=, and others.
 
 * Privacy: what is hidden, and what is not
