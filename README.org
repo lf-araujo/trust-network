@@ -374,6 +374,7 @@ once others have checked it.
 =/unconfirmed=, =/leaves=, =/proof=, =/witnesses=, =/rules=, =/mailbox/<key>=,
 =/blobs/<hash>=, =/notices=, =/invitation= (GET this key's invitation to
 witness, proved for a light node; POST ={"yes": true|false}= to answer it),
+=/invite= (a founder's vote to invite a key),
 =/i2p=, =/quit=, and others.
 
 * Privacy: what is hidden, and what is not
